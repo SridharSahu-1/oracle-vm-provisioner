@@ -1,0 +1,78 @@
+name: oracle-create-vm
+
+# Polls Oracle Cloud for A1 (ARM) capacity on a schedule and launches the VM the
+# moment a slot frees — no machine of yours needs to stay on. Once the instance
+# exists, the final step disables this workflow so it stops polling.
+#
+# Setup (all secrets, never committed) lives in deploy/oracle/README.md.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"     # every 15 min. Public repo = free unlimited minutes.
+  workflow_dispatch: {}         # manual "Run workflow" button for testing
+
+concurrency:
+  group: oracle-create-vm       # never let two attempts overlap
+  cancel-in-progress: false
+
+permissions:
+  actions: write                # so a successful run can disable this schedule
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OCI CLI
+        run: |
+          pipx install oci-cli >/dev/null
+          oci --version
+
+      - name: Attempt to launch the VM (one capacity sweep)
+        id: launch
+        env:
+          OCI_TENANCY_OCID:     ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_USER_OCID:        ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT:      ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION:           ${{ secrets.OCI_REGION }}
+          OCI_KEY:              ${{ secrets.OCI_KEY }}
+          OCI_COMPARTMENT_OCID: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          SSH_PUBLIC_KEY:       ${{ secrets.SSH_PUBLIC_KEY }}
+          NTFY_TOPIC:           ${{ secrets.NTFY_TOPIC }}
+          OCPUS:                ${{ vars.OCPUS }}
+          MEMORY_GB:            ${{ vars.MEMORY_GB }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.oci
+          printf '%s\n' "$OCI_KEY" > ~/.oci/oci_api_key.pem
+          chmod 600 ~/.oci/oci_api_key.pem
+          printf '%s\n' "$SSH_PUBLIC_KEY" > ~/.ssh_pub.pub
+          cat > deploy/oracle/oci.env <<EOF
+          OCI_TENANCY_OCID=$OCI_TENANCY_OCID
+          OCI_USER_OCID=$OCI_USER_OCID
+          OCI_FINGERPRINT=$OCI_FINGERPRINT
+          OCI_KEY_FILE=$HOME/.oci/oci_api_key.pem
+          OCI_REGION=$OCI_REGION
+          OCI_COMPARTMENT_OCID=$OCI_COMPARTMENT_OCID
+          DISPLAY_NAME=career-autopilot
+          OCPUS=${OCPUS:-2}
+          MEMORY_GB=${MEMORY_GB:-12}
+          BOOT_GB=100
+          OS_NAME="Canonical Ubuntu"
+          OS_VERSION=22.04
+          SSH_PUBLIC_KEY_FILE=$HOME/.ssh_pub.pub
+          SWEEP_ONCE=1
+          NTFY_TOPIC=$NTFY_TOPIC
+          EOF
+          chmod +x deploy/oracle/create-vm.sh
+          deploy/oracle/create-vm.sh
+
+      - name: Stop the schedule now that the VM exists
+        if: steps.launch.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "VM is up at ${{ steps.launch.outputs.public_ip }} — disabling this workflow so it stops polling."
+          gh workflow disable "${{ github.workflow }}" -R "${{ github.repository }}" || true

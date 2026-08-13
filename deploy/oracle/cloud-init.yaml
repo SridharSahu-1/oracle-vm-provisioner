@@ -1,0 +1,14 @@
+#cloud-config
+# Runs once on first boot. Jump-starts step 3 of deploy/ORACLE_CLOUD_SETUP.md:
+# installs Docker + git and opens SSH so you can clone and `docker compose up`.
+package_update: true
+package_upgrade: false
+packages:
+  - docker.io
+  - docker-compose-plugin
+  - git
+runcmd:
+  - systemctl enable --now docker
+  - usermod -aG docker ubuntu
+  - ufw allow 22/tcp || true
+  - ufw --force enable || true
