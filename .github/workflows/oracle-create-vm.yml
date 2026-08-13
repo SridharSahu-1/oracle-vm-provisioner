@@ -8,7 +8,8 @@ name: oracle-create-vm
 
 on:
   schedule:
-    - cron: "*/15 * * * *"     # every 15 min. Public repo = free unlimited minutes.
+    # every 15 min, offset off :00 — GitHub drops top-of-hour scheduled runs under load.
+    - cron: "3,18,33,48 * * * *"
   workflow_dispatch: {}         # manual "Run workflow" button for testing
 
 concurrency:
