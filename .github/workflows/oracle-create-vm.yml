@@ -22,7 +22,7 @@ permissions:
 jobs:
   launch:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 350          # loop for ~5.5h, then self-restart (GitHub job cap is 6h)
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +31,7 @@ jobs:
           pipx install oci-cli >/dev/null
           oci --version
 
-      - name: Attempt to launch the VM (one capacity sweep)
+      - name: Poll for capacity and launch (loops ~5.5h, then self-restarts)
         id: launch
         env:
           OCI_TENANCY_OCID:     ${{ secrets.OCI_TENANCY_OCID }}
@@ -64,7 +64,8 @@ jobs:
           OS_NAME="Canonical Ubuntu"
           OS_VERSION=22.04
           SSH_PUBLIC_KEY_FILE=$HOME/.ssh_pub.pub
-          SWEEP_ONCE=1
+          MAX_RUNTIME_SECONDS=19800
+          RETRY_SLEEP_SECONDS=300
           NTFY_TOPIC=$NTFY_TOPIC
           EOF
           chmod +x deploy/oracle/create-vm.sh
@@ -77,3 +78,18 @@ jobs:
         run: |
           echo "VM is up at ${{ steps.launch.outputs.public_ip }} — disabling this workflow so it stops polling."
           gh workflow disable "${{ github.workflow }}" -R "${{ github.repository }}" || true
+
+      # Self-chaining: when a run exhausts its ~5.5h budget without a slot, launch a fresh run.
+      # Uses a PAT because the default GITHUB_TOKEN is blocked from re-dispatching workflows.
+      # No PAT yet? This no-ops (schedule still restarts it, just less reliably).
+      - name: Keep polling — hand off to a fresh run
+        if: steps.launch.outputs.budget_exhausted == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "GH_PAT secret not set — cannot self-restart. Set it to enable bulletproof polling."
+            exit 0
+          fi
+          echo "Budget reached without capacity — dispatching the next run."
+          gh workflow run "${{ github.workflow }}" -R "${{ github.repository }}"

@@ -61,7 +61,9 @@ OS_NAME="${OS_NAME:-Canonical Ubuntu}"
 OS_VERSION="${OS_VERSION:-22.04}"
 SHAPE="VM.Standard.A1.Flex"
 RETRY_SLEEP_SECONDS="${RETRY_SLEEP_SECONDS:-60}"
-MAX_ATTEMPTS="${MAX_ATTEMPTS:-0}"   # 0 = retry forever until success
+MAX_ATTEMPTS="${MAX_ATTEMPTS:-0}"           # 0 = retry forever until success
+MAX_RUNTIME_SECONDS="${MAX_RUNTIME_SECONDS:-0}"  # 0 = no budget; >0 = hand off to a fresh run (CI self-chaining)
+START_TS="$(date +%s)"
 VCN_NAME="${VCN_NAME:-${DISPLAY_NAME}-vcn}"
 SUBNET_NAME="${SUBNET_NAME:-${DISPLAY_NAME}-subnet}"
 
@@ -215,6 +217,12 @@ while :; do
   # CI mode: one sweep per scheduled run — exit 0 (green) so the cron retries next tick.
   if [ "${SWEEP_ONCE:-0}" = "1" ]; then
     warn "All ADs out of capacity this sweep — exiting 0 for the scheduled job to retry."
+    exit 0
+  fi
+  # Self-chaining CI mode: exit before the job's time limit and let the workflow relaunch a fresh run.
+  if [ "$MAX_RUNTIME_SECONDS" -gt 0 ] && [ "$(( $(date +%s) - START_TS + RETRY_SLEEP_SECONDS ))" -ge "$MAX_RUNTIME_SECONDS" ]; then
+    warn "Runtime budget ${MAX_RUNTIME_SECONDS}s reached without a slot — handing off to a fresh run."
+    [ -n "${GITHUB_OUTPUT:-}" ] && echo "budget_exhausted=true" >> "$GITHUB_OUTPUT"
     exit 0
   fi
   log "All ADs out of capacity. Sleeping ${RETRY_SLEEP_SECONDS}s before the next sweep... (Ctrl-C to stop)"
